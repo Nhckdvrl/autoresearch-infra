@@ -1,0 +1,1 @@
+{"schema": 1, "weights": "<prefix>/work/a100-base/ref-0/model.pt", "missing": [], "extra": [], "shape_mismatch": [], "dtype_mismatch": [], "n_tensors": 60, "n_params": 50332176, "val_bpb": 1.645268950408736, "status": "ok", "seconds": 43.988019704818726}

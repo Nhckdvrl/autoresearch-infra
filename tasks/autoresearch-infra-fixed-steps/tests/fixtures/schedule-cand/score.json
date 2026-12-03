@@ -1,0 +1,1 @@
+{"schema": 1, "weights": "<prefix>/work/a100-schedule/cand-0/model.pt", "missing": [], "extra": [], "shape_mismatch": [], "dtype_mismatch": [], "n_tensors": 60, "n_params": 50332176, "val_bpb": 1.6541976863806627, "status": "ok", "seconds": 43.42016291618347}

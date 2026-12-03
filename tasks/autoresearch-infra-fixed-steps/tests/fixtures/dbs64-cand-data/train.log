@@ -1,0 +1,10 @@
+---
+val_bpb:          1.644722
+training_seconds: 43.0
+total_seconds:    118.3
+peak_vram_mb:     22805.7
+mfu_percent:      14.74
+total_tokens_M:   31.5
+num_steps:        60
+num_params_M:     50.3
+depth:            8

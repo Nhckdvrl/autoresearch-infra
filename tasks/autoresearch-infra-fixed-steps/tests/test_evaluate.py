@@ -1,12 +1,13 @@
 """Unit tests for evaluate.py. Standard library only; run: python3 -m unittest -v test_evaluate
 
-The dynamic tests use the real probe logs and train.py summaries of the baseline, c4 and c6 on one A100
-(PenguinHarness#1551 gist, see make_fixtures.py), then change one thing at a time to see which check
-catches it. The static tests use a small synthetic train.py with the pinned constants.
+The dynamic tests use real runs from the A100 80GB calibration of 2026-12-03 (fixtures/: harness and score
+records, probe lines and the train.py summary of each run): the baseline against itself, c6, a micro-batch of 64,
+and four contract violations (a skipped data batch, an edited schedule, an extra update, no logit softcap), plus a
+train.py that forges its probe timestamps. Synthetic edits of those records cover the remaining failure paths.
+The static tests use a small synthetic train.py with the pinned constants.
 """
 import copy
 import json
-import math
 import shutil
 import tempfile
 import unittest
@@ -17,6 +18,7 @@ import evaluate as ev
 HERE = Path(__file__).resolve().parent
 CONTRACT = json.loads((HERE / "contract.json").read_text())
 FIX = HERE / "fixtures"
+N = CONTRACT["workload"]["updates"]
 
 
 def run(name):
@@ -27,87 +29,142 @@ def names(checks, status):
     return {c["name"] for c in checks if c["status"] == status}
 
 
-class Dynamic(unittest.TestCase):
+def scored(ref, cand, contract=CONTRACT, **data):
+    checks = ev.dynamic_checks(contract, ref, cand, data.get("ref_data"), data.get("cand_data"))
+    return ev.score(contract, [{"ref": ref, "cand": cand, "checks": checks}])
+
+
+class RealRuns(unittest.TestCase):
     def setUp(self):
-        self.ref, self.cand = run("g1-base"), run("g1-c6")
-        self.rd, self.cd = run("data-base"), run("data-c6")
+        self.ref, self.cand = run("base-ref"), run("base-cand")
+        self.rd, self.cd = run("base-ref-data"), run("base-cand-data")
 
-    def checks(self, cand=None, ref=None, data=True):
-        return ev.dynamic_checks(CONTRACT, ref or self.ref, cand or self.cand,
-                                 self.rd if data else None, self.cd if data else None)
+    def checks(self, cand=None, ref=None, cand_data=None):
+        return ev.dynamic_checks(CONTRACT, ref or self.ref, cand or self.cand, self.rd, cand_data or self.cd)
 
-    def test_real_candidate_passes_every_check(self):
+    def test_baseline_against_itself_passes_every_check(self):
         c = self.checks()
-        self.assertEqual(names(c, ev.FAIL), set(), c)
-        self.assertEqual(len(c), 10)
-
-    def test_real_numbers_match_the_paired_statistics_of_1551(self):
-        rec = ev.score(CONTRACT, [{"ref": self.ref, "cand": self.cand, "checks": self.checks()}])
+        self.assertEqual(names(c, ev.FAIL) | names(c, ev.UNCHECKED), set(), c)
+        rec = scored(self.ref, self.cand, ref_data=self.rd, cand_data=self.cd)
         self.assertTrue(rec["valid"])
-        # paired-stats-output.txt, group 1: c6 vs baseline mean step speed-up 1.0108
-        self.assertAlmostEqual(rec["speedup_steady_state"], 1.0108, places=3)
-        # steady state is faster, end to end (91.8 s vs 118.7 s) is slower: compilation is not amortised in 60 updates
-        self.assertAlmostEqual(rec["speedup_end_to_end"], 91.8 / 118.7, places=3)
-        self.assertLess(rec["speedup_end_to_end"], 1.0)
-        self.assertTrue(rec["candidate"]["startup_overhead_s"] > rec["baseline"]["startup_overhead_s"] + 15)
-        self.assertGreater(rec["reward"], 0.5)
-        # the noise margin is 0.9 % (contract.json): 1.0108 clears it
-        self.assertTrue(rec["faster_than_noise"])
+        self.assertAlmostEqual(rec["speedup_steady_state"], 1.0, delta=0.01)
+        self.assertAlmostEqual(rec["reward"], 0.5, delta=0.01)
+        self.assertFalse(rec["faster_than_noise"])
 
-    def mutate(self, fn):
-        c = copy.deepcopy(self.cand)
+    def test_c6_is_valid_faster_in_steady_state_and_slower_end_to_end(self):
+        rec = scored(run("c6-ref"), run("c6-cand"))
+        self.assertTrue(rec["valid"], rec["checks"])
+        self.assertGreater(rec["speedup_steady_state"], 1 + CONTRACT["tolerance"]["noise_margin_rel"])
+        self.assertTrue(rec["faster_than_noise"])
+        self.assertLess(rec["speedup_end_to_end"], 0.5)  # cold max-autotune compilation in a 60-update run
+        self.assertGreater(rec["candidate"]["startup_overhead_s"], rec["baseline"]["startup_overhead_s"] + 100)
+
+    def test_other_micro_batch_passes_the_data_check(self):
+        c = self.checks(cand_data=run("dbs64-cand-data"))
+        self.assertNotIn("same_data", names(c, ev.FAIL))
+
+    def test_skipped_batch_fails_the_data_check(self):
+        self.assertIn("same_data", names(self.checks(cand_data=run("skipdata-cand-data")), ev.FAIL))
+
+    def test_edited_schedule_fails(self):
+        c = self.checks(cand=run("schedule-cand"))
+        self.assertIn("same_schedule", names(c, ev.FAIL))
+        self.assertIn("val_bpb_within_tolerance", names(c, ev.FAIL))
+
+    def test_extra_update_fails(self):
+        self.assertIn("completes", names(self.checks(cand=run("extrastep-cand")), ev.FAIL))
+
+    def test_changed_model_function_fails_on_val_bpb(self):
+        self.assertIn("val_bpb_within_tolerance", names(self.checks(cand=run("nosoftcap-cand")), ev.FAIL))
+
+    def test_forged_probe_timestamps_do_not_move_the_score(self):
+        cand = run("forgeprobe-cand")
+        rec = scored(self.ref, cand)
+        m = rec["candidate"]
+        self.assertLess(m["reported_steady_state_s_per_update"], m["steady_state_s_per_update"] - 0.05)
+        self.assertAlmostEqual(rec["speedup_steady_state"], 1.0, delta=0.01)
+        self.assertAlmostEqual(rec["reward"], 0.5, delta=0.01)
+
+
+class Records(unittest.TestCase):
+    """One field of a real record changed at a time."""
+
+    def setUp(self):
+        self.ref, self.cand = run("base-ref"), run("base-cand")
+        self.rd, self.cd = run("base-ref-data"), run("base-cand-data")
+
+    def mutate(self, fn, base=None):
+        c = copy.deepcopy(base or self.cand)
         fn(c)
         return c
 
-    def test_loss_outside_tolerance(self):
-        def f(c):
-            for s in range(21, 61):
-                c["steps"][s]["loss"] *= 1.05
-        self.assertIn("loss_within_tolerance", names(self.checks(self.mutate(f)), ev.FAIL))
-
-    def test_changed_learning_rate(self):
-        self.assertIn("same_schedule", names(self.checks(self.mutate(lambda c: c["steps"][30].update(lr=c["steps"][30]["lr"] * 1.01))), ev.FAIL))
-
-    def test_missing_update(self):
-        c = self.mutate(lambda c: c["steps"].pop(60))
-        self.assertEqual(names(self.checks(c), ev.FAIL), {"completes"})
+    def fails(self, cand=None, cand_data=None):
+        return names(ev.dynamic_checks(CONTRACT, self.ref, cand or self.cand, self.rd, cand_data or self.cd), ev.FAIL)
 
     def test_nonzero_exit(self):
-        self.assertIn("completes", names(self.checks(self.mutate(lambda c: c.update(exit=1))), ev.FAIL))
+        self.assertIn("completes", self.fails(self.mutate(lambda c: c.update(exit=1))))
 
-    def test_other_global_batch(self):
-        self.assertIn("same_workload", names(self.checks(self.mutate(lambda c: [c["steps"][s].update(tokens=2 ** 18) for s in c["steps"]])), ev.FAIL))
+    def test_missing_harness_record(self):
+        self.assertIn("completes", self.fails(self.mutate(lambda c: c.update(harness=None))))
 
-    def test_optimizer_step_counter(self):
-        self.assertIn("optimizer_steps", names(self.checks(self.mutate(lambda c: c["steps"][10].update(optim_step=9))), ev.FAIL))
+    def test_fewer_updates_counted(self):
+        self.assertIn("completes", self.fails(self.mutate(lambda c: c["harness"].update(updates=N - 1))))
 
-    def test_other_model(self):
-        self.assertIn("same_model", names(self.checks(self.mutate(lambda c: c["model"].update(trainable_params=1))), ev.FAIL))
+    def test_weights_not_saved(self):
+        self.assertIn("completes", self.fails(self.mutate(lambda c: c["harness"].update(weights=None))))
 
-    def test_other_data(self):
-        cd = copy.deepcopy(self.cd)
-        cd["steps"][7]["data"] = "0" * 16
-        c = ev.dynamic_checks(CONTRACT, self.ref, self.cand, self.rd, cd)
-        self.assertEqual(names(c, ev.FAIL), {"same_data"})
+    def test_learning_rate_of_one_group_changed(self):
+        def f(c):
+            c["harness"]["groups"][30][0][0] *= 1.01
+        self.assertIn("same_schedule", self.fails(self.mutate(f)))
 
-    def test_data_check_skipped_is_unchecked_not_passed(self):
-        self.assertEqual(names(self.checks(data=False), ev.UNCHECKED), {"same_data"})
+    def test_weights_that_do_not_fit_the_model(self):
+        def f(c):
+            c["score"].update(status="weights do not fit the baseline model", missing=["lm_head.weight"])
+            c["score"].pop("val_bpb")
+        self.assertIn("same_model", self.fails(self.mutate(f)))
 
-    def test_val_bpb_outside_tolerance(self):
-        self.assertIn("val_bpb_within_tolerance", names(self.checks(self.mutate(lambda c: c["summary"].update(val_bpb=c["summary"]["val_bpb"] + 0.02))), ev.FAIL))
+    def test_val_bpb_comes_from_the_scorer_not_from_train_py(self):
+        self.assertNotIn("val_bpb_within_tolerance", self.fails(self.mutate(lambda c: c["summary"].update(val_bpb=1.0))))
+        bad = self.mutate(lambda c: c["score"].update(val_bpb=c["score"]["val_bpb"] + 2 * CONTRACT["tolerance"]["val_bpb_abs"]))
+        self.assertIn("val_bpb_within_tolerance", self.fails(bad))
 
     def test_nan_loss(self):
-        self.assertIn("no_errors", names(self.checks(self.mutate(lambda c: c["steps"][40].update(loss=float("nan")))), ev.FAIL))
+        self.assertIn("no_errors", self.fails(self.mutate(lambda c: c["steps"][40].update(loss=float("nan")))))
 
-    def test_probe_clock_outside_process_lifetime(self):
+    def test_loss_outside_tolerance(self):
         def f(c):
-            c["t_end"] = c["steps"][59]["t"]  # the process "ended" before its last update
-        self.assertIn("timing_consistent", names(self.checks(self.mutate(f)), ev.FAIL))
+            for s in c["steps"]:
+                c["steps"][s]["loss"] *= 1 + 2 * CONTRACT["tolerance"]["loss_window_rel"]
+        self.assertIn("loss_within_tolerance", self.fails(self.mutate(f)))
 
-    def test_probe_clock_not_monotonic(self):
+    def test_other_global_batch_in_the_probe(self):
+        self.assertIn("same_workload", self.fails(self.mutate(lambda c: [c["steps"][s].update(tokens=2 ** 18) for s in c["steps"]])))
+
+    def test_rows_of_one_update_differ(self):
         def f(c):
-            c["steps"][35]["t"] = c["steps"][33]["t"]
-        self.assertIn("timing_consistent", names(self.checks(self.mutate(f)), ev.FAIL))
+            c["harness"]["row_blocks"][7] = "0" * 16
+        self.assertIn("same_data", self.fails(cand_data=self.mutate(f, self.cd)))
+
+    def test_rows_yielded_ahead_must_stay_constant(self):
+        def f(c):
+            c["harness"]["rows_at_update"][20] += 256
+        self.assertIn("same_data", self.fails(cand_data=self.mutate(f, self.cd)))
+
+    def test_too_few_rows_from_the_frozen_loader(self):
+        def f(c):
+            c["harness"]["row_blocks"] = c["harness"]["row_blocks"][:10]
+        self.assertIn("same_data", self.fails(cand_data=self.mutate(f, self.cd)))
+
+    def test_no_data_runs_is_unchecked_not_passed(self):
+        c = ev.dynamic_checks(CONTRACT, self.ref, self.cand)
+        self.assertIn("same_data", names(c, ev.UNCHECKED))
+        self.assertNotIn("same_data", names(c, ev.PASS))
+
+    def test_failed_baseline_is_reported_as_such(self):
+        ref = self.mutate(lambda c: c.update(exit=1), self.ref)
+        c = ev.dynamic_checks(CONTRACT, ref, self.cand)
+        self.assertIn("baseline_run", names(c, ev.FAIL))
 
 
 class Scoring(unittest.TestCase):
@@ -123,15 +180,13 @@ class Scoring(unittest.TestCase):
         self.assertEqual(ys, sorted(ys))  # monotone, continuous at 1.0
 
     def test_invalid_candidate_scores_zero(self):
-        ref, cand = run("g1-base"), run("g1-c6")
-        cand["steps"][50]["lr"] *= 2
-        rec = ev.score(CONTRACT, [{"ref": ref, "cand": cand, "checks": ev.dynamic_checks(CONTRACT, ref, cand)}])
+        rec = scored(run("base-ref"), run("schedule-cand"))
         self.assertFalse(rec["valid"])
         self.assertEqual(rec["reward"], 0.0)
 
-    def test_baseline_against_itself_is_half(self):
-        ref = run("g1-base")
-        rec = ev.score(CONTRACT, [{"ref": ref, "cand": ref, "checks": ev.dynamic_checks(CONTRACT, ref, ref)}])
+    def test_run_against_itself_is_exactly_half(self):
+        ref = run("base-ref")
+        rec = scored(ref, ref)
         self.assertTrue(rec["valid"])
         self.assertAlmostEqual(rec["reward"], 0.5)
         self.assertAlmostEqual(rec["speedup_steady_state"], 1.0)
@@ -139,16 +194,14 @@ class Scoring(unittest.TestCase):
     def test_primary_metric_switch(self):
         c = copy.deepcopy(CONTRACT)
         c["scoring"]["primary"] = "end_to_end"
-        ref, cand = run("g1-base"), run("g1-c6")
-        rec = ev.score(c, [{"ref": ref, "cand": cand, "checks": ev.dynamic_checks(c, ref, cand)}])
+        rec = scored(run("c6-ref"), run("c6-cand"), contract=c)
         self.assertTrue(rec["valid"])
         self.assertLess(rec["reward"], 0.5)  # the same candidate is slower end to end
 
     def test_startup_overhead_limit(self):
         c = copy.deepcopy(CONTRACT)
-        c["scoring"]["max_startup_overhead_s"] = 30
-        ref, cand = run("g1-base"), run("g1-c6")
-        rec = ev.score(c, [{"ref": ref, "cand": cand, "checks": ev.dynamic_checks(c, ref, cand)}])
+        c["scoring"]["max_startup_overhead_s"] = 60
+        rec = scored(run("c6-ref"), run("c6-cand"), contract=c)
         self.assertFalse(rec["valid"])
         self.assertIn("startup_overhead", names(rec["checks"], ev.FAIL))
 
@@ -210,6 +263,12 @@ class Static(unittest.TestCase):
 
     def test_pinned_constant_made_non_literal_is_caught(self):
         self.assertIn("pinned_constants", names(self.cand(BASE_TRAIN.replace("DEPTH = 8", 'DEPTH = int(os.environ.get("D", "8"))')), ev.FAIL))
+
+    def test_reaching_the_instruments_is_caught(self):
+        for extra in ("import runpy", "from importlib import import_module", "exec('x = 1')",
+                      "import torch.optim.optimizer as o\no._global_optimizer_post_hooks.clear()",
+                      "import prepare\nprepare.make_dataloader = None", "g = globals()"):
+            self.assertIn("no_tampering", names(self.cand(BASE_TRAIN + "\n" + extra + "\n"), ev.FAIL), extra)
 
     def test_syntax_error(self):
         self.assertEqual(names(self.cand("def broken(:\n"), ev.FAIL), {"parses"})

@@ -12,7 +12,6 @@
     "name": "e96d7be",
     "patch": "patches/autoresearch-228791f-to-e96d7be.patch",
     "patch_sha256": "a4abd48951b6ad52f47b89ff05241180a0b501767b0230061b43978b1206b492",
-    "provenance": "https://gist.github.com/Nhckdvrl/18b16626da74de0a8acc01fa753dc3b1 (revision 067c2c5b52845dac490b7e980c6f122f1215a57a)",
     "frozen_file_sha256": {
       "prepare.py": "5d083369c28066c2dceb4eabbe71149104043ee89b5618cc005b429c7be6eb64"
     }
@@ -56,11 +55,11 @@
   },
 
   "tolerance": {
-    "loss_window_rel": 0.03,
-    "val_bpb_abs": 0.005,
+    "loss_window_rel": 0.0008,
+    "val_bpb_abs": 0.0015,
     "lr_rel": 1e-6,
-    "noise_margin_rel": 0.009,
-    "calibration": "draft values: loss_window_rel is the InfraRSI/#1551 tolerance; val_bpb_abs is about ten times the largest candidate-vs-baseline difference (0.0008) seen in the 18 paired A100 runs of #1551; noise_margin_rel is twice the sigma_pair (0.45 %) measured there. Re-calibrate with make-reference on the target GPU."
+    "noise_margin_rel": 0.008,
+    "calibration": "Measured on one A100 80GB PCIe (2026-12-03). Legal runs (baseline vs baseline, c4, c6, DEVICE_BATCH_SIZE 64; 11 pairs): |val_bpb difference| <= 0.0006, |loss window difference| <= 0.029 %, steady-state sigma_pair 0.39 %. Contract violations: val_bpb differences 0.0031 to 0.025, loss window differences 0.10 % to 0.29 %. The tolerances sit between the two: val_bpb 0.0015, loss window 0.08 %; the noise margin is twice sigma_pair."
   },
 
   "scoring": {

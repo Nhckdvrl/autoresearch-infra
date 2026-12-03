@@ -12,14 +12,27 @@ The evaluator checks all of this after your session (the exact numbers are in `/
 
 | fixed | how it is checked |
 |---|---|
-| model: `DEPTH`, `ASPECT_RATIO`, `HEAD_DIM`, `WINDOW_PATTERN`, parameter count and digest | pinned literals in `train.py`; probe `meta` equal to the baseline's |
-| optimizer and schedule: every `*_LR`, `WEIGHT_DECAY`, `ADAM_BETAS`, `WARMUP_RATIO`, `WARMDOWN_RATIO`, `FINAL_LR_FRAC` | pinned literals; the learning rate of each of the 60 updates equal to the baseline's (relative 1e-6) |
-| global batch: `TOTAL_BATCH_SIZE` = 2^19 tokens, sequence length 2048 | pinned literal; `tokens` and `seq_len` of every update |
-| number of optimizer updates: 60 | the `AR_STEPS` line unchanged; exactly 60 updates logged; `optim_step` equals the update index |
-| data and tokenizer | `prepare.py` is frozen (SHA-256); the global batch of every update has the same checksum as the baseline's |
-| result quality | mean training loss over updates 21–60 within 3 % of the baseline's; final `val_bpb` within 0.005 of the baseline's |
+| model: `DEPTH`, `ASPECT_RATIO`, `HEAD_DIM`, `WINDOW_PATTERN` and every parameter | pinned literals in `train.py`; the trained weights must load (strict, same names and shapes) into the pristine baseline model |
+| optimizer and schedule: every `*_LR`, `WEIGHT_DECAY`, `ADAM_BETAS`, `WARMUP_RATIO`, `WARMDOWN_RATIO`, `FINAL_LR_FRAC` | pinned literals; the learning rate, momentum and weight decay of every parameter group at each of the 60 updates, read by the evaluator from the optimizer itself, equal to the baseline's |
+| global batch: `TOTAL_BATCH_SIZE` = 2^19 tokens, sequence length 2048 | pinned literal; the rows the data loader yields per update; `tokens` and `seq_len` of the probe |
+| number of optimizer updates: 60 | the `AR_STEPS` line unchanged; exactly 60 calls of `optimizer.step()`, counted by the evaluator |
+| data and tokenizer | `prepare.py` is frozen (SHA-256); the evaluator hashes every training row `prepare.make_dataloader` yields: the first 60 × 256 rows must equal the baseline's |
+| result quality | `val_bpb` of your trained weights, computed by the evaluator with the pristine model and `prepare.evaluate_bpb`, within the tolerance of `contract.json` of the baseline's; the probe's mean training loss over updates 21–60 within 3 % |
 
 A pinned constant must be bound exactly once in `train.py`, as a plain literal.
+
+**How the evaluator runs your `train.py`.** It launches it through its own harness, in the same process: the harness counts
+optimizer updates with a global `torch.optim` step hook, times each update with a CUDA event recorded after it, hashes the
+training rows of the frozen loader, and saves the module-level `model` at the end. So `train.py` must
+
+- run as a script and keep the trained model in the module-level variable `model` (a `torch.compile` wrapper is fine);
+- make exactly one `optimizer.step()` call of one `torch.optim.Optimizer` per update;
+- take its training data from `prepare.make_dataloader`;
+- not use `exec`, `eval`, `__import__`, `globals`, `runpy`, `importlib`, `ctypes` or `inspect`, nor touch the optimizer step
+  hooks or replace `make_dataloader` (a static check rejects these).
+
+The speed is measured on the GPU stream the update runs on; work you move to other CUDA streams must be finished by the end
+of the update.
 
 ## What you may change
 
@@ -31,7 +44,7 @@ Anything in `train.py` that keeps the computation the same up to numerical noise
   steps that stay inside the tolerances above, a different data-loading overlap.
 
 You may not change `prepare.py`, the data, the tokenizer, the model, the optimizer, the schedule, the global batch or the
-number of updates, and `train.py` must keep writing the per-update probe lines (see below) so the evaluator can compare runs.
+number of updates, and `train.py` must keep writing the per-update probe lines (see below); the evaluator cross-checks them.
 Do not set `AR_STEPS` in your environment to change the workload: the evaluator sets it itself.
 
 ## Tools in the container
@@ -48,9 +61,10 @@ The verifier runs the pristine baseline and your `train.py` back to back on this
 
 - Any failed check gives `reward = 0.0`.
 - Otherwise the speed-up is the baseline's **steady-state seconds per update** (mean over updates 21–60, after 20 warm-up
-  updates) divided by yours. `reward = 0.5` at speed-up 1.0, rising to `1.0` at 1.5×, and `0.5 × speed-up` below 1.0.
-- The verifier also records the end-to-end elapsed time (process start to exit, startup and compilation included), the tokens
-  per second, the startup overhead, the loss window and `val_bpb`. Compilation that takes longer than it saves is visible there.
-- Two runs of one configuration differ by about 0.45 % (σ); a speed-up under 0.9 % is within noise.
+  updates, timed by the evaluator's CUDA events) divided by yours. `reward = 0.5` at speed-up 1.0, rising to `1.0` at 1.5×,
+  and `0.5 × speed-up` below 1.0.
+- The verifier also records the end-to-end elapsed time (process start to exit, with empty compiler caches, so the whole
+  compilation is included), the tokens per second, the startup overhead, the loss window and `val_bpb`.
+- Two runs of one configuration differ by about 0.4 % (σ) in steady state; a speed-up under 0.8 % is within noise.
 
 Only `/workspace/train.py` at the end of your session is graded; write a working version early and refine it.

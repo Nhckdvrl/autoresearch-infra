@@ -1,0 +1,1 @@
+{"schema": 1, "weights": "<prefix>/work/a100-nosoftcap/cand-0/model.pt", "missing": [], "extra": [], "shape_mismatch": [], "dtype_mismatch": [], "n_tensors": 60, "n_params": 50332176, "val_bpb": 1.670138443528072, "status": "ok", "seconds": 47.43555927276611}

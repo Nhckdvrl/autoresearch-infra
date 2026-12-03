@@ -1,0 +1,1 @@
+{"schema": 1, "weights": "<prefix>/work/a100-extrastep/cand-0/model.pt", "missing": [], "extra": [], "shape_mismatch": [], "dtype_mismatch": [], "n_tensors": 60, "n_params": 50332176, "val_bpb": 1.644797520288846, "status": "ok", "seconds": 44.09662985801697}

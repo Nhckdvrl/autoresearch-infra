@@ -30,6 +30,7 @@ RUN mkdir -p /opt/bin \
  && rm /tmp/uv.tgz
 
 # Upstream at the pinned commit, then the baseline patch (228791f -> e96d7be; it changes train.py and prepare.py).
+# .python-version (3.10) is kept: uv sync would otherwise pick the newest Python, and torch.compile does not run on 3.14.
 # /opt/baseline is the pristine reference the evaluator copies from; /workspace is the candidate's working copy.
 ARG AUTORESEARCH_COMMIT=228791fb499afffb54b46200aca536f79142f117
 ARG BASELINE_PATCH_SHA256=a4abd48951b6ad52f47b89ff05241180a0b501767b0230061b43978b1206b492
@@ -41,8 +42,8 @@ RUN echo "${BASELINE_PATCH_SHA256}  /tmp/baseline.patch" | sha256sum -c - \
  && git checkout -q FETCH_HEAD && patch -p1 < /tmp/baseline.patch \
  && echo "${PREPARE_SHA256}  prepare.py" | sha256sum -c - \
  && mkdir -p /opt/baseline /workspace \
- && cp train.py prepare.py pyproject.toml uv.lock program.md README.md /opt/baseline/ \
- && cp train.py prepare.py pyproject.toml uv.lock program.md README.md /workspace/ \
+ && cp .python-version train.py prepare.py pyproject.toml uv.lock program.md README.md /opt/baseline/ \
+ && cp .python-version train.py prepare.py pyproject.toml uv.lock program.md README.md /workspace/ \
  && cd / && rm -rf /tmp/src /tmp/baseline.patch
 
 # The exact environment of the upstream uv.lock (torch 2.9.1+cu128, rustbpe 0.1.0, tiktoken 0.12.0, ...)
@@ -50,7 +51,8 @@ RUN cd /opt/baseline && uv sync --frozen
 
 COPY scripts/ar-prepare-data.sh /opt/bin/ar-prepare-data
 COPY manifests/ /opt/ar-eval/manifests/
-COPY tasks/autoresearch-infra-fixed-steps/tests/evaluate.py tasks/autoresearch-infra-fixed-steps/tests/contract.json /opt/ar-eval/
+COPY tasks/autoresearch-infra-fixed-steps/tests/evaluate.py tasks/autoresearch-infra-fixed-steps/tests/ar_harness.py \
+     tasks/autoresearch-infra-fixed-steps/tests/ar_score.py tasks/autoresearch-infra-fixed-steps/tests/contract.json /opt/ar-eval/
 RUN printf '#!/bin/sh\nexec python3 /opt/ar-eval/evaluate.py --contract /opt/ar-eval/contract.json --dev --no-data-check "$@"\n' > /opt/bin/ar-eval \
  && chmod +x /opt/bin/ar-prepare-data /opt/bin/ar-eval
 WORKDIR /workspace

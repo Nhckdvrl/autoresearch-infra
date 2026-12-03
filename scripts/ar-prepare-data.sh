@@ -25,4 +25,22 @@ if ! ( cd "$CACHE" && sha256sum -c --quiet "$MAN/tokenizer-sha256.txt" ) >/dev/n
   ( cd "$PREP_DIR" && python prepare.py --num-shards 10 )
 fi
 ( cd "$CACHE" && sha256sum -c "$MAN/tokenizer-sha256.txt" )
-echo "ar-prepare-data: data and tokenizer match the manifests"
+
+# The FlashAttention-3 kernels train.py loads with `kernels.get_kernel(repo)` (no revision upstream), pinned here:
+# fetched at a fixed commit into the benchmark's own Hugging Face cache, with that commit recorded as `main`.
+# The evaluator runs with HF_HUB_OFFLINE=1 and HF_HUB_CACHE=$CACHE/hf-hub, so every run loads exactly these.
+HF_HUB_CACHE="$CACHE/hf-hub" python - <<'PY'
+import os
+from pathlib import Path
+from kernels.utils import install_kernel
+PINS = {"kernels-community/flash-attn3": "e29f138fc363b396e5d2706c8a5f6fa7d36f41e0",   # non-Hopper GPUs (A100)
+        "varunneal/flash-attention-3": "de87b9b5af06dd9984df595bef90b2eba44b181a"}    # Hopper (H100)
+cache = Path(os.environ["HF_HUB_CACHE"])
+for repo, rev in PINS.items():
+    install_kernel(repo, revision=rev)
+    ref = cache / ("models--" + repo.replace("/", "--")) / "refs" / "main"
+    ref.parent.mkdir(parents=True, exist_ok=True)
+    ref.write_text(rev)
+    print(f"kernel {repo}@{rev[:12]}: ready")
+PY
+echo "ar-prepare-data: data, tokenizer and attention kernels match the pins"
