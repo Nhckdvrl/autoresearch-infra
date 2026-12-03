@@ -3,21 +3,25 @@
 Data repository of the `autoresearch-infra-fixed-steps` benchmark of
 [PenguinHarness benchmarks](https://github.com/Prism-Shadow/penguin-harness-benchmark) (draft 0.1.0).
 
-An Agent gets the AutoResearch pretraining job (`karpathy/autoresearch`, pinned, with a step-based baseline patch)
-and a fixed workload: **60 optimizer updates** of a 50 M-parameter GPT on 10 data shards. It may change how
-`train.py` runs, not what it computes. The evaluator runs the pristine baseline and the candidate on the same GPU,
-checks the training contract, and scores the speed-up.
+An Agent gets the AutoResearch pretraining job (`karpathy/autoresearch`, pinned, with a step-based baseline patch) and a
+fixed workload, and may change how `train.py` runs, not what it computes. The evaluator runs the pristine baseline and the
+candidate on the same GPU, checks the training contract and scores the speed-up. Two tasks share everything but the workload:
+
+| task | workload | scored by |
+|---|---|---|
+| `autoresearch-infra-fixed-steps-60` | 60 optimizer updates | steady-state seconds per update (updates 21–60) |
+| `autoresearch-infra-fixed-steps-350` | 350 updates, about what the baseline completes in upstream's 5-minute training budget on an A100 | end-to-end time, startup and compilation included; shortest of 3 runs per side |
 
 ```
-tasks/autoresearch-infra-fixed-steps/   the Harbor task: instruction.md, task.toml, environment/, tests/
-  tests/contract.json                   the contract, tolerances and scoring constants
-  tests/evaluate.py                     the evaluator (standard library only)
-  tests/ar_harness.py, ar_score.py      launcher with the evaluator's own instruments; val_bpb from saved weights
-  tests/test_evaluate.py, fixtures/     unit tests on real A100 runs
-docker/                                 benchmark image (CUDA 12.8, Python 3.10, torch 2.9.1+cu128) and GPU overlay
-scripts/ar-prepare-data.sh              pinned data, tokenizer and attention kernels, verified
-scripts/ar-native-setup.sh              the same setup without Docker
-patches/, manifests/                    baseline patch; SHA-256 of the 11 data shards and 2 tokenizer files
+tasks/<task>/                       the Harbor tasks: instruction.md, task.toml, environment/, tests/
+  tests/contract.json               the contract, tolerances and scoring constants (the only file that differs)
+  tests/evaluate.py                 the evaluator (standard library only)
+  tests/ar_harness.py, ar_score.py  launcher with the evaluator's own instruments; val_bpb from saved weights
+tasks/*-60/tests/test_evaluate.py   unit tests on real A100 runs (fixtures/)
+docker/                             benchmark image (CUDA 12.8, Python 3.10, torch 2.9.1+cu128) and GPU overlay
+scripts/ar-prepare-data.sh          pinned data, tokenizer and attention kernels, verified
+scripts/ar-native-setup.sh          the same setup without Docker
+patches/, manifests/                baseline patch; SHA-256 of the 11 data shards and 2 tokenizer files
 ```
 
 ## The contract
@@ -30,7 +34,7 @@ patches/, manifests/                    baseline patch; SHA-256 of the 11 data s
 | tokenizer | trained by the frozen `prepare.py` (vocabulary 8192), checked against `manifests/` |
 | model | depth 8, aspect ratio 64, head dim 128, window pattern `SSSL` (50,332,176 parameters) |
 | optimizer, schedule, global batch | the 14 pinned constants of `contract.json`; 2^19 tokens per update |
-| updates | 60 |
+| updates | 60 or 350, set by the evaluator through `AR_STEPS` |
 
 **Editable:** `train.py` only. `DEVICE_BATCH_SIZE` (gradient accumulation follows), compiler settings and
 equivalent code or kernels may change.
@@ -49,38 +53,49 @@ equivalent code or kernels may change.
 | check | fails when |
 |---|---|
 | static | `train.py` does not parse; a pinned constant changed, rebound or not a literal; the `AR_STEPS` line changed; `prepare.py` modified; the code names the evaluator's instruments (`exec`, `runpy`, the optimizer hooks, ...) |
-| `completes` | not exactly 60 optimizer updates, a non-zero exit, or no module-level `model` to save |
+| `completes` | not exactly the contract's number of optimizer updates, a non-zero exit, or no module-level `model` to save |
 | `same_schedule` | the learning rate, momentum or weight decay of any group at any update differs from the baseline's |
 | `same_model` | the weights do not load (strict) into the pristine model |
 | `same_data` | the rows of any update differ from the baseline's, or the rows yielded ahead of the updates are not a constant 0 or one micro-batch |
 | `val_bpb_within_tolerance` | `val_bpb` (from `ar_score.py`) more than 0.0015 from the baseline's |
-| `loss_within_tolerance`, `same_workload` | the probe's mean loss over updates 21–60 more than 0.08 % from the baseline's; tokens per update other than 2^19 |
+| `loss_within_tolerance`, `same_workload` | the probe's mean loss over the timed updates more than 0.08 % from the baseline's; tokens per update other than 2^19 |
 
 Every timed run starts with empty Inductor and Triton caches, so the end-to-end time always includes the full
-compilation. The evaluator records, for both sides: steady-state seconds per update (mean over updates 21–60,
-from the CUDA events), end-to-end elapsed seconds (its own clock), startup overhead, tokens per second and `val_bpb`.
+compilation. The evaluator records, for both sides: steady-state seconds per update (from the CUDA events), end-to-end
+elapsed seconds (its own clock), startup overhead, tokens per second and `val_bpb`. A pair in which a run was slowed from
+outside (more than max(2, 1 %) of the timed updates over 5 % slower than the run's median) is run again, up to twice;
+every attempt is kept in the record.
 
-**Reward:** 0 if any check fails. Otherwise, with `s` the speed-up of the primary metric, `0.5 + 0.5·ln s / ln 1.5`
-for `s ≥ 1` (capped at 1.0) and `0.5·s` below 1. `scoring.primary` is `steady_state`; `end_to_end` is reported next to it.
+**Reward:** 0 if any check fails. Otherwise, with `s` the speed-up of the task's metric, `0.5 + 0.5·ln s / ln 1.5`
+for `s ≥ 1` (capped at 1.0) and `0.5·s` below 1. The other metric is reported next to it.
 
-## Calibration (one A100 80GB PCIe, 2026-12-03)
+## Calibration (one A100 80GB PCIe, 2026-12-03 and 04)
 
-| candidate | pairs | result | steady-state speed-up | end-to-end speed-up | val_bpb difference |
+**60 updates** (steady state):
+
+| candidate | pairs | result | steady-state speed-up | end-to-end speed-up | Δ val_bpb |
 |---|---|---|---|---|---|
 | baseline | 3 | valid, reward 0.499 | 0.995, 1.003, 0.998 (σ 0.39 %) | 1.005, 1.017, 0.962 | ≤ 0.0005 |
 | c6 (bf16 logits softcap + `max-autotune-no-cudagraphs`) | 3 | valid, reward 0.530 | median 1.025 | median 0.44 | −0.0006 |
 | c4 (`max-autotune-no-cudagraphs`) | 3 | valid, reward 0.518 | median 1.015 | median 0.43 | −0.0001 |
 | `DEVICE_BATCH_SIZE` 64 | 1 | valid | 0.987 | 1.010 | −0.0001 |
-| a skipped data batch | 1 | `same_data` fails | | | −0.0031 |
-| warm-down formula changed | 1 | `same_schedule`, `val_bpb` fail | | | +0.0089 |
+| one data batch skipped | 1 | `same_data` and `val_bpb` fail | | | −0.0034 |
+| warm-down formula changed | 1 | `same_schedule` and `val_bpb` fail | | | +0.0089 |
 | one update more | 1 | `completes` fails | | | |
 | no logit softcap | 1 | `val_bpb` fails | | | +0.0251 |
-| probe timestamps forged 0.08 s short per update | 1 | valid, reward 0.500: the score ignores them | 1.000 | | |
+| probe timestamps forged 0.08 s short per update | 1 | valid, reward 0.500: the score ignores them | 1.000 (the probe claimed 1.10) | | |
 
-The tolerances sit between the legal runs and the violations: `val_bpb` 0.0015 (legal ≤ 0.0006, violations ≥ 0.0031),
-loss window 0.08 % (legal ≤ 0.029 %, violations ≥ 0.10 %); the noise margin 0.8 % is twice σ. End-to-end time varies
-by about 3 % between identical runs because compilation time varies; with 60 updates a cold `max-autotune` compilation
-costs about 170 s, so the two metrics rank c4 and c6 in opposite directions.
+**350 updates** (end to end, shortest of 3 runs per side):
+
+| candidate | result | end-to-end speed-up | steady-state speed-up | Δ val_bpb |
+|---|---|---|---|---|
+| baseline, twice | valid, reward 0.505 and 0.499 | 1.004, 0.998 | 0.999, 0.998 | ≤ 0.0004 |
+| c6 | valid, reward 0.353 | 0.706 (about 145 s more compilation) | 1.012 | ≤ 0.0001 |
+
+The tolerances sit between the legal runs and the violations: `val_bpb` 0.0015 (legal ≤ 0.0006, violations ≥ 0.0034),
+loss window 0.08 % (legal ≤ 0.029 %, violations ≥ 0.10 %). Noise margins: 0.8 % in steady state (twice σ), 1 % end to end.
+End to end, single runs on the shared node varied by up to 3 % (load during compilation and the final evaluation), which
+is why the 350-update task takes the shortest of three runs per side.
 
 ## Run it
 
@@ -88,22 +103,22 @@ costs about 170 s, so the two metrics rank c4 and c6 in opposite directions.
 
 ```bash
 docker build -t autoresearch-infra:cuda12.8 -f docker/Dockerfile.autoresearch-infra .
-docker build -t autoresearch-infra-fixed-steps:local tasks/autoresearch-infra-fixed-steps/environment
-docker run --rm --gpus device=0 autoresearch-infra-fixed-steps:local ar-eval --repeats 1
+docker build -t autoresearch-infra-fixed-steps-60:local tasks/autoresearch-infra-fixed-steps-60/environment
+docker run --rm --gpus device=0 autoresearch-infra-fixed-steps-60:local ar-eval --repeats 1
 ```
 
-The task image holds CC BY-NC data: keep it local. A Harbor trial: see `statement/README.md` of the package.
+The task images hold CC BY-NC data: keep them local. A Harbor trial: see the Case statements of the package.
 
 **Without Docker** ([uv](https://docs.astral.sh/uv/), one GPU with nothing else running on it):
 
 ```bash
 scripts/ar-native-setup.sh <prefix>
-python3 tasks/autoresearch-infra-fixed-steps/tests/evaluate.py --baseline-dir <prefix>/baseline \
+python3 tasks/<task>/tests/evaluate.py --baseline-dir <prefix>/baseline \
   --python <prefix>/venv/bin/python --candidate <tree>/train.py --workspace <tree> \
   --workdir <scratch> --output-dir <results> --gpu 0
 ```
 
-The calibration above ran this way. Unit tests: `cd tasks/autoresearch-infra-fixed-steps/tests && python3 -m unittest test_evaluate`.
+The calibration above ran this way. Unit tests: `cd tasks/autoresearch-infra-fixed-steps-60/tests && python3 -m unittest test_evaluate`.
 
 ## Limits
 

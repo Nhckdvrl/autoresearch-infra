@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluator-owned launcher for one training run of autoresearch-infra-fixed-steps.
+"""Evaluator-owned launcher for one training run of the autoresearch-infra-fixed-steps tasks.
 
 Runs `train.py` of a run tree in this process (runpy, as `__main__`) after installing instruments that do not
 depend on what `train.py` reports about itself:

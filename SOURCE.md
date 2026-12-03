@@ -13,4 +13,4 @@
 | base image | `nvidia/cuda:12.8.1-devel-ubuntu22.04` | digest `sha256:a99a1860ba8e2916e5c3e73b72ec4c4301653a84586e05bfc9a2aa2d58027e97` |
 | uv | https://github.com/astral-sh/uv | 0.13.12, SHA-256 `0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee` |
 | Harbor | https://github.com/harbor-framework/harbor | `harbor==0.23.0` |
-| test fixtures `tasks/*/tests/fixtures/` | runs of the A100 calibration in README.md: harness and score records, probe lines and the train.py summary of each run; local paths replaced by `<prefix>` | 2026-12-03 |
+| test fixtures `tasks/autoresearch-infra-fixed-steps-60/tests/fixtures/` | runs of the A100 calibration in README.md: harness and score records, probe lines and the train.py summary of each run; local paths replaced by `<prefix>` | 2026-12-03 |

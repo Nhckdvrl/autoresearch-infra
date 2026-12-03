@@ -51,8 +51,12 @@ RUN cd /opt/baseline && uv sync --frozen
 
 COPY scripts/ar-prepare-data.sh /opt/bin/ar-prepare-data
 COPY manifests/ /opt/ar-eval/manifests/
-COPY tasks/autoresearch-infra-fixed-steps/tests/evaluate.py tasks/autoresearch-infra-fixed-steps/tests/ar_harness.py \
-     tasks/autoresearch-infra-fixed-steps/tests/ar_score.py tasks/autoresearch-infra-fixed-steps/tests/contract.json /opt/ar-eval/
-RUN printf '#!/bin/sh\nexec python3 /opt/ar-eval/evaluate.py --contract /opt/ar-eval/contract.json --dev --no-data-check "$@"\n' > /opt/bin/ar-eval \
+# The evaluator for the Agent's own checks (`ar-eval`); each task image sets AR_CONTRACT to its contract.
+# The verifier uses the task's tests/ directory, copied in after the Agent's session, not these files.
+COPY tasks/autoresearch-infra-fixed-steps-60/tests/evaluate.py tasks/autoresearch-infra-fixed-steps-60/tests/ar_harness.py \
+     tasks/autoresearch-infra-fixed-steps-60/tests/ar_score.py /opt/ar-eval/
+COPY tasks/autoresearch-infra-fixed-steps-60/tests/contract.json /opt/ar-eval/contract-60.json
+COPY tasks/autoresearch-infra-fixed-steps-350/tests/contract.json /opt/ar-eval/contract-350.json
+RUN printf '#!/bin/sh\nexec python3 /opt/ar-eval/evaluate.py --contract "${AR_CONTRACT:-/opt/ar-eval/contract-60.json}" --dev --no-data-check "$@"\n' > /opt/bin/ar-eval \
  && chmod +x /opt/bin/ar-prepare-data /opt/bin/ar-eval
 WORKDIR /workspace

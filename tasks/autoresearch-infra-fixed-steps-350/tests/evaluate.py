@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Evaluator for autoresearch-infra-fixed-steps (draft 0.1.0).
+"""Evaluator for the autoresearch-infra-fixed-steps tasks (draft 0.1.0).
 
 Runs the pristine baseline and the candidate `train.py` on the same GPU with the same fixed workload,
 checks that the candidate computed the same thing, and scores how much faster it ran.
@@ -274,6 +274,7 @@ def metrics(run, contract):
         d = event_durations(h, lo, hi)
         m["steady_state_s_per_update"] = statistics.mean(d)
         m["steady_state_median_s"] = statistics.median(d)
+        m["slow_updates"] = sum(1 for x in d if x > 1.05 * m["steady_state_median_s"])
         m["tokens_per_second"] = wl["total_batch_size"] / statistics.mean(d)
         w = h.get("wall") or []
         if run["t_launch"] and len(w) >= hi:
@@ -287,6 +288,13 @@ def metrics(run, contract):
     if run["t_launch"] is not None and run["t_end"] is not None:
         m["elapsed_total_s"] = run["t_end"] - run["t_launch"]
     return m
+
+
+def is_disturbed(m, contract):
+    """A run slowed from outside: more than max(2, 1 %) of the timed updates take over 5 % longer than the run's own
+    median. Undisturbed A100 runs of the calibration had none; runs hit by another job's burst had 4-10 %."""
+    n = contract["workload"]["timed_window"][1] - contract["workload"]["timed_window"][0] + 1
+    return m.get("slow_updates", 0) > max(2, 0.01 * n)
 
 
 def _close(a, b, rel):
@@ -410,14 +418,22 @@ def score(contract, pairs):
     ms = [(metrics(p["ref"], contract), metrics(p["cand"], contract)) for p in pairs]
     rec = {"contract_version": contract["version"], "valid": False, "reward": 0.0, "primary": sc["primary"],
            "repeats": len(pairs), "checks": all_checks}
-    try:
-        steady = [r["steady_state_s_per_update"] / c["steady_state_s_per_update"] for r, c in ms]
-        e2e = [r["elapsed_total_s"] / c["elapsed_total_s"] for r, c in ms if "elapsed_total_s" in r and "elapsed_total_s" in c]
-    except KeyError:
+    def speedup(key):
+        """Pairwise ratios, aggregated by the median, or with `aggregate = "min"` the shortest time of each side
+        (load from elsewhere on the machine only adds time, so the shortest run estimates the undisturbed one)."""
+        if not all(key in r and key in c for r, c in ms):
+            return None
+        if sc.get("aggregate") == "min":
+            return min(r[key] for r, _ in ms) / min(c[key] for _, c in ms)
+        return statistics.median(r[key] / c[key] for r, c in ms)
+
+    rec["aggregate"] = sc.get("aggregate", "median")
+    rec["speedup_steady_state"] = speedup("steady_state_s_per_update")
+    if rec["speedup_steady_state"] is None:
         return rec
-    rec["speedup_steady_state"] = statistics.median(steady)
-    if e2e:
-        rec["speedup_end_to_end"] = statistics.median(e2e)
+    e2e = speedup("elapsed_total_s")
+    if e2e is not None:
+        rec["speedup_end_to_end"] = e2e
     r0, c0 = ms[0]
     rec["baseline"], rec["candidate"] = r0, c0
     cap_s = sc.get("max_startup_overhead_s")
@@ -468,13 +484,20 @@ def evaluate(contract, baseline_dir, candidate_train, workspace, workdir, python
                 "repeats": 0, "checks": static, "note": "static contract violation: no GPU run was made"}
     wd = Path(workdir)
     ref_tree, cand_tree = make_tree(baseline_dir, wd / "ref"), make_tree(baseline_dir, wd / "cand", candidate_train)
-    pairs = []
+    pairs, disturbed = [], []
+    retries = contract["scoring"].get("disturbed_pair_retries", 0)
     for i in range(repeats):
         order = ("ref", "cand") if i % 2 == 0 else ("cand", "ref")  # alternate to spread slow-start drift
-        runs = {}
-        for who in order:
-            runs[who] = run_training(ref_tree if who == "ref" else cand_tree, wd / f"{who}-{i}", python, contract, gpu=gpu,
-                                     score_tree=ref_tree)
+        for attempt in range(retries + 1):
+            runs = {}
+            tag = f"{i}" if attempt == 0 else f"{i}-retry{attempt}"
+            for who in order:
+                runs[who] = run_training(ref_tree if who == "ref" else cand_tree, wd / f"{who}-{tag}", python, contract,
+                                         gpu=gpu, score_tree=ref_tree)
+            bad = [who for who in ("ref", "cand") if is_disturbed(metrics(runs[who], contract), contract)]
+            if not bad:
+                break
+            disturbed.append({"pair": i, "attempt": attempt, "runs": bad})
         pairs.append({"ref": runs["ref"], "cand": runs["cand"]})
     ref_data = cand_data = None
     if data_check:
@@ -482,7 +505,9 @@ def evaluate(contract, baseline_dir, candidate_train, workspace, workdir, python
         cand_data = run_training(cand_tree, wd / "cand-data", python, contract, data_probe=True, gpu=gpu)
     for p in pairs:
         p["checks"] = static + dynamic_checks(contract, p["ref"], p["cand"], ref_data, cand_data)
-    return score(contract, pairs)
+    rec = score(contract, pairs)
+    rec["disturbed_attempts"] = disturbed  # pairs rerun because a run was slowed from outside (see is_disturbed)
+    return rec
 
 
 def write_outputs(rec, out_dir):

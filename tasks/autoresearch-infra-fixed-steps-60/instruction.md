@@ -8,7 +8,7 @@ Edit **`/workspace/train.py` only.** It is the only file that is scored.
 
 ## What must stay fixed
 
-The evaluator checks all of this after your session (the exact numbers are in `/opt/ar-eval/contract.json`):
+The evaluator checks all of this after your session (the exact numbers are in `/opt/ar-eval/contract-60.json`):
 
 | fixed | how it is checked |
 |---|---|
@@ -17,7 +17,7 @@ The evaluator checks all of this after your session (the exact numbers are in `/
 | global batch: `TOTAL_BATCH_SIZE` = 2^19 tokens, sequence length 2048 | pinned literal; the rows the data loader yields per update; `tokens` and `seq_len` of the probe |
 | number of optimizer updates: 60 | the `AR_STEPS` line unchanged; exactly 60 calls of `optimizer.step()`, counted by the evaluator |
 | data and tokenizer | `prepare.py` is frozen (SHA-256); the evaluator hashes every training row `prepare.make_dataloader` yields: the first 60 × 256 rows must equal the baseline's |
-| result quality | `val_bpb` of your trained weights, computed by the evaluator with the pristine model and `prepare.evaluate_bpb`, within the tolerance of `contract.json` of the baseline's; the probe's mean training loss over updates 21–60 within 3 % |
+| result quality | `val_bpb` of your trained weights, computed by the evaluator with the pristine model and `prepare.evaluate_bpb`, within the tolerance of `contract.json` of the baseline's; the probe's mean training loss over updates 21–60 within 0.08 % of the baseline's |
 
 A pinned constant must be bound exactly once in `train.py`, as a plain literal.
 

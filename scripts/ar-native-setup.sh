@@ -6,7 +6,7 @@
 #   data and tokenizer  in $HOME/.cache/autoresearch (where prepare.py looks), checked against manifests/
 # usage: scripts/ar-native-setup.sh <prefix>
 # Then, from the repository root (one GPU, nothing else running on it):
-#   python3 tasks/autoresearch-infra-fixed-steps/tests/evaluate.py --baseline-dir <prefix>/baseline \
+#   python3 tasks/autoresearch-infra-fixed-steps-60/tests/evaluate.py --baseline-dir <prefix>/baseline \
 #     --python <prefix>/venv/bin/python --candidate <tree>/train.py --workspace <tree> \
 #     --workdir <scratch dir> --output-dir <result dir> --gpu <index>
 set -euo pipefail

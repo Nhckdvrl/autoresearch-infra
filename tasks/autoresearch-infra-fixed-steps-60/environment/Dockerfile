@@ -4,4 +4,5 @@
 #   docker build -t autoresearch-infra:cuda12.8 -f docker/Dockerfile.autoresearch-infra .
 FROM autoresearch-infra:cuda12.8
 RUN ar-prepare-data
+ENV AR_CONTRACT=/opt/ar-eval/contract-60.json
 WORKDIR /workspace

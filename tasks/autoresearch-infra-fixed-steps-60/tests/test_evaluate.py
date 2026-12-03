@@ -198,6 +198,19 @@ class Scoring(unittest.TestCase):
         self.assertTrue(rec["valid"])
         self.assertLess(rec["reward"], 0.5)  # the same candidate is slower end to end
 
+    def test_min_aggregate_uses_the_shortest_run_of_each_side(self):
+        c = copy.deepcopy(CONTRACT)
+        c["scoring"]["aggregate"] = "min"
+        ref, cand = run("base-ref"), run("base-cand")
+        slow = copy.deepcopy(ref)
+        slow["t_end"] += 30  # the same baseline, slowed from outside by 30 s
+        pairs = [{"ref": r, "cand": cand, "checks": ev.dynamic_checks(c, r, cand)} for r in (slow, ref, slow)]
+        rec = ev.score(c, pairs)
+        want = (ref["t_end"] - ref["t_launch"]) / (cand["t_end"] - cand["t_launch"])
+        self.assertAlmostEqual(rec["speedup_end_to_end"], want)
+        self.assertEqual(ev.score(CONTRACT, pairs)["speedup_end_to_end"],
+                         (slow["t_end"] - slow["t_launch"]) / (cand["t_end"] - cand["t_launch"]))  # the median keeps the slow one
+
     def test_startup_overhead_limit(self):
         c = copy.deepcopy(CONTRACT)
         c["scoring"]["max_startup_overhead_s"] = 60
@@ -281,6 +294,31 @@ class Static(unittest.TestCase):
         p.write_text(BASE_TRAIN)
         c = ev.static_checks(CONTRACT, self.base, p, ws)
         self.assertEqual(names(c, ev.FAIL), {"frozen_files"})
+
+
+OTHER_TASK = HERE.parent.parent / "autoresearch-infra-fixed-steps-350"
+
+
+@unittest.skipUnless(OTHER_TASK.is_dir(), "run from the data repository (the 350-update task is not mounted)")
+class Tasks(unittest.TestCase):
+    def test_both_tasks_share_the_evaluator(self):
+        for f in ("evaluate.py", "ar_harness.py", "ar_score.py", "test.sh"):
+            self.assertEqual((HERE / f).read_bytes(), (OTHER_TASK / "tests" / f).read_bytes(), f)
+
+    def test_a_run_slowed_from_outside_is_detected(self):
+        long = json.loads((OTHER_TASK / "tests" / "contract.json").read_text())
+        hit, clean = ev.metrics(run("disturbed-350-cand"), long), ev.metrics(run("clean-350-ref"), long)
+        self.assertTrue(ev.is_disturbed(hit, long), hit["slow_updates"])
+        self.assertFalse(ev.is_disturbed(clean, long), clean["slow_updates"])
+        for name in ("base-ref", "base-cand", "c6-ref", "c6-cand", "forgeprobe-cand"):
+            self.assertFalse(ev.is_disturbed(ev.metrics(run(name), CONTRACT), CONTRACT), name)
+
+    def test_contracts_differ_only_in_the_workload_and_its_scoring(self):
+        a, b = CONTRACT, json.loads((OTHER_TASK / "tests" / "contract.json").read_text())
+        self.assertEqual((a["workload"]["updates"], b["workload"]["updates"]), (60, 350))
+        self.assertEqual((a["scoring"]["primary"], b["scoring"]["primary"]), ("steady_state", "end_to_end"))
+        for key in ("upstream", "baseline", "data", "pinned_constants", "editable"):
+            self.assertEqual(a[key], b[key], key)
 
 
 if __name__ == "__main__":

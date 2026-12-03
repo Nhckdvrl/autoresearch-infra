@@ -1,4 +1,4 @@
-# Harbor job config: autoresearch-infra-fixed-steps (one NVIDIA GPU, A100 reference). Framework pinned to harbor==0.23.0.
+# Harbor job config: the two autoresearch-infra-fixed-steps tasks (one NVIDIA GPU, A100 reference). Framework pinned to harbor==0.23.0.
 # Build the two images first (see README.md), then run from the repository root with a model configured in PenguinHarness:
 #   export PYTHONPATH="$ADAPTER_DIR"
 #   uvx --from harbor==0.23.0 harbor run -c job.yaml --job-name autoresearch-infra-attempt-1 -y
@@ -23,4 +23,5 @@ agents:
 datasets:
   - path: tasks
     task_names:
-      - autoresearch-infra-fixed-steps
+      - autoresearch-infra-fixed-steps-60
+      - autoresearch-infra-fixed-steps-350

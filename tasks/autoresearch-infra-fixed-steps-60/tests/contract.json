@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "name": "autoresearch-infra-fixed-steps",
+  "name": "autoresearch-infra-fixed-steps-60",
   "version": "0.1.0",
   "status": "draft",
 
@@ -66,6 +66,7 @@
     "primary": "steady_state",
     "speedup_cap": 1.5,
     "repeats": 1,
+    "disturbed_pair_retries": 2,
     "max_startup_overhead_s": null
   },
 
