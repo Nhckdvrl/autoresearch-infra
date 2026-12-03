@@ -1,0 +1,203 @@
+--- a/train.py
++++ b/train.py
+@@ -5,6 +5,8 @@
+ """
+ 
+ import os
++import json
++import hashlib
+ os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
+ os.environ["HF_HUB_DISABLE_PROGRESS_BARS"] = "1"
+ 
+@@ -17,11 +19,28 @@
+ import torch.nn as nn
+ import torch.nn.functional as F
+ 
+-from kernels import get_kernel
+ cap = torch.cuda.get_device_capability()
+-# varunneal's FA3 is Hopper only, use kernels-community on non-Hopper GPUs
+-repo = "varunneal/flash-attention-3" if cap == (9, 0) else "kernels-community/flash-attn3"
+-fa3 = get_kernel(repo).flash_attn_interface
++if cap[0] <= 9:
++    from kernels import get_kernel
++    # varunneal's FA3 is Hopper only, use kernels-community on non-Hopper GPUs
++    repo = "varunneal/flash-attention-3" if cap == (9, 0) else "kernels-community/flash-attn3"
++    fa3 = get_kernel(repo).flash_attn_interface
++    flash_attn_func = fa3.flash_attn_func
++else:
++    # No FA3 build for this GPU (e.g. sm_120): SDPA fallback with the same (B, T, H, D) layout and
++    # sliding-window semantics, as in nanochat's flash_attention fallback.
++    def flash_attn_func(q, k, v, causal=True, window_size=(-1, -1)):
++        q, k, v = q.transpose(1, 2), k.transpose(1, 2), v.transpose(1, 2)
++        T = q.size(2)
++        left = window_size[0]
++        if left < 0 or left >= T:
++            y = F.scaled_dot_product_attention(q, k, v, is_causal=True, enable_gqa=True)
++        else:
++            i = torch.arange(T, device=q.device)
++            d = i[:, None] - i[None, :]
++            mask = (d >= 0) & (d <= left)
++            y = F.scaled_dot_product_attention(q, k, v, attn_mask=mask, enable_gqa=True)
++        return y.transpose(1, 2)
+ 
+ from prepare import MAX_SEQ_LEN, TIME_BUDGET, Tokenizer, make_dataloader, evaluate_bpb
+ 
+@@ -90,7 +109,7 @@
+         q, k = apply_rotary_emb(q, cos, sin), apply_rotary_emb(k, cos, sin)
+         q, k = norm(q), norm(k)
+ 
+-        y = fa3.flash_attn_func(q, k, v, causal=True, window_size=window_size)
++        y = flash_attn_func(q, k, v, causal=True, window_size=window_size)
+         y = y.contiguous().view(B, T, -1)
+         y = self.c_proj(y)
+         return y
+@@ -450,6 +469,9 @@
+ DEPTH = 8               # number of transformer layers
+ DEVICE_BATCH_SIZE = 128  # per-device batch size (reduce if OOM)
+ 
++# Step-based run for InfraRSI: a fixed number of optimizer steps, schedules over steps instead of seconds
++AR_STEPS = int(os.environ.get("AR_STEPS", "60"))
++
+ # ---------------------------------------------------------------------------
+ # Setup: tokenizer, model, optimizer, dataloader
+ # ---------------------------------------------------------------------------
+@@ -508,6 +530,27 @@
+ model = torch.compile(model, dynamic=False)
+ 
+ train_loader = make_dataloader(tokenizer, DEVICE_BATCH_SIZE, MAX_SEQ_LEN, "train")
++
++# Verification signals for InfraRSI's probe source: one JSON line per update in $INFRARSI_PROBE.
++# Off (no file, no extra GPU work) when the variable is unset. Logging only: nothing here feeds the update.
++PROBE_PATH = os.environ.get("INFRARSI_PROBE")
++probe_file = open(PROBE_PATH, "a", buffering=1) if PROBE_PATH else None
++if probe_file is not None:
++    probe_cfg = {"model": asdict(config), "total_batch_size": TOTAL_BATCH_SIZE, "adam_betas": list(ADAM_BETAS),
++                 "lrs": [EMBEDDING_LR, UNEMBEDDING_LR, MATRIX_LR, SCALAR_LR], "weight_decay": WEIGHT_DECAY,
++                 "schedule": [WARMUP_RATIO, WARMDOWN_RATIO, FINAL_LR_FRAC], "steps": AR_STEPS}
++    probe_file.write(json.dumps({"meta": {
++        "trainable_params": int(num_params),
++        "model_digest": hashlib.sha256(json.dumps(probe_cfg, sort_keys=True).encode()).hexdigest()[:16],
++    }}) + "\n")
++# The data checksum costs GPU work in every micro-step, so it is off unless INFRARSI_PROBE_DATA=1:
++# timing runs leave it off, and data-consistency runs (untimed) turn it on.
++PROBE_DATA = probe_file is not None and os.environ.get("INFRARSI_PROBE_DATA") == "1"
++if PROBE_DATA:
++    # Global token positions of one micro-batch; a micro-step offsets them, so the checksum of an
++    # update's global batch does not depend on how it is split into micro-batches.
++    probe_pos = torch.arange(DEVICE_BATCH_SIZE * MAX_SEQ_LEN, device="cuda", dtype=torch.int64)
++opt_steps = 0
+ x, y, epoch = next(train_loader)  # prefetch first batch
+ 
+ print(f"Time budget: {TIME_BUDGET}s")
+@@ -543,16 +586,27 @@
+ while True:
+     torch.cuda.synchronize()
+     t0 = time.time()
++    if probe_file is not None:
++        probe_loss = torch.zeros((), device="cuda", dtype=torch.float32)
++    if PROBE_DATA:
++        probe_acc = torch.zeros(3, device="cuda", dtype=torch.int64)
+     for micro_step in range(grad_accum_steps):
+         with autocast_ctx:
+             loss = model(x, y)
+         train_loss = loss.detach()
++        if PROBE_DATA:
++            g = probe_pos + micro_step * probe_pos.numel()
++            probe_acc += torch.stack([(x.reshape(-1) * (g + 1)).sum(),
++                                      (y.reshape(-1) * ((g * 2654435761) % 1000003 + 1)).sum(),
++                                      (x.reshape(-1) * y.reshape(-1) % 65521).sum()])
++        if probe_file is not None:
++            probe_loss += train_loss.float()
+         loss = loss / grad_accum_steps
+         loss.backward()
+         x, y, epoch = next(train_loader)
+ 
+     # Progress and schedules
+-    progress = min(total_training_time / TIME_BUDGET, 1.0)
++    progress = min(step / AR_STEPS, 1.0)
+     lrm = get_lr_multiplier(progress)
+     muon_momentum = get_muon_momentum(step)
+     muon_weight_decay = get_weight_decay(progress)
+@@ -562,6 +616,7 @@
+             group["momentum"] = muon_momentum
+             group["weight_decay"] = muon_weight_decay
+     optimizer.step()
++    opt_steps += 1
+     model.zero_grad(set_to_none=True)
+ 
+     train_loss_f = train_loss.item()
+@@ -574,6 +629,15 @@
+     torch.cuda.synchronize()
+     t1 = time.time()
+     dt = t1 - t0
++    if probe_file is not None:
++        probe_file.write(json.dumps({
++            "step": step + 1, "t": t1,
++            "loss": probe_loss.item() / grad_accum_steps,   # mean over the whole global batch
++            "tokens": TOTAL_BATCH_SIZE, "seq_len": MAX_SEQ_LEN,
++            "optim_step": opt_steps, "lr": optimizer.param_groups[0]["lr"],
++            **({"data": hashlib.sha256(",".join(map(str, probe_acc.tolist())).encode()).hexdigest()[:16]}
++               if PROBE_DATA else {}),
++        }) + "\n")
+ 
+     if step > 10:
+         total_training_time += dt
+@@ -587,7 +651,7 @@
+     mfu = 100 * num_flops_per_token * TOTAL_BATCH_SIZE / dt / H100_BF16_PEAK_FLOPS
+     remaining = max(0, TIME_BUDGET - total_training_time)
+ 
+-    print(f"\rstep {step:05d} ({pct_done:.1f}%) | loss: {debiased_smooth_loss:.6f} | lrm: {lrm:.2f} | dt: {dt*1000:.0f}ms | tok/sec: {tok_per_sec:,} | mfu: {mfu:.1f}% | epoch: {epoch} | remaining: {remaining:.0f}s    ", end="", flush=True)
++    print(f"step {step:05d} ({pct_done:.1f}%) | loss: {debiased_smooth_loss:.6f} | lrm: {lrm:.2f} | dt: {dt*1000:.0f}ms | tok/sec: {tok_per_sec:,} | mfu: {mfu:.1f}% | epoch: {epoch} | remaining: {remaining:.0f}s", flush=True)
+ 
+     # GC management (Python's GC causes ~500ms stalls)
+     if step == 0:
+@@ -600,10 +664,9 @@
+     step += 1
+ 
+     # Time's up — but only stop after warmup steps so we don't count compilation
+-    if step > 10 and total_training_time >= TIME_BUDGET:
++    if step >= AR_STEPS:
+         break
+ 
+-print()  # newline after \r training log
+ 
+ total_tokens = step * TOTAL_BATCH_SIZE
+ 
+--- a/prepare.py
++++ b/prepare.py
+@@ -295,10 +295,14 @@
+ 
+     # Pre-allocate buffers: [inputs (B*T) | targets (B*T)]
+     row_buffer = torch.empty((B, row_capacity), dtype=torch.long)
+-    cpu_buffer = torch.empty(2 * B * T, dtype=torch.long, pin_memory=True)
++    # Two pinned staging buffers, used in turn: a buffer is refilled only after the asynchronous copy
++    # that last read it has run (its event), so a batch still queued behind the GPU's work is never
++    # overwritten by the next one. (With one buffer the GPU could receive a later batch's rows,
++    # depending on timing.)
++    cpu_buffers = [torch.empty(2 * B * T, dtype=torch.long, pin_memory=True) for _ in range(2)]
++    copy_done = [None, None]
++    slot = 0
+     gpu_buffer = torch.empty(2 * B * T, dtype=torch.long, device="cuda")
+-    cpu_inputs = cpu_buffer[:B * T].view(B, T)
+-    cpu_targets = cpu_buffer[B * T:].view(B, T)
+     inputs = gpu_buffer[:B * T].view(B, T)
+     targets = gpu_buffer[B * T:].view(B, T)
+ 
+@@ -331,9 +335,15 @@
+                     row_buffer[row_idx, pos:pos + remaining] = torch.tensor(doc[:remaining], dtype=torch.long)
+                     pos += remaining
+ 
+-        cpu_inputs.copy_(row_buffer[:, :-1])
+-        cpu_targets.copy_(row_buffer[:, 1:])
++        if copy_done[slot] is not None:
++            copy_done[slot].synchronize()
++        cpu_buffer = cpu_buffers[slot]
++        cpu_buffer[:B * T].view(B, T).copy_(row_buffer[:, :-1])
++        cpu_buffer[B * T:].view(B, T).copy_(row_buffer[:, 1:])
+         gpu_buffer.copy_(cpu_buffer, non_blocking=True)
++        copy_done[slot] = torch.cuda.Event()
++        copy_done[slot].record()
++        slot = 1 - slot
+         yield inputs, targets, epoch
+ 
+ # ---------------------------------------------------------------------------

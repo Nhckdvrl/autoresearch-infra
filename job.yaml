@@ -1,0 +1,26 @@
+# Harbor job config: autoresearch-infra-fixed-steps (one NVIDIA GPU, A100 reference). Framework pinned to harbor==0.23.0.
+# Build the two images first (see README.md), then run from the repository root with a model configured in PenguinHarness:
+#   export PYTHONPATH="$ADAPTER_DIR"
+#   uvx --from harbor==0.23.0 harbor run -c job.yaml --job-name autoresearch-infra-attempt-1 -y
+# One trial per GPU at a time: step times are only comparable when the GPU is not shared.
+jobs_dir: jobs
+n_attempts: 1
+n_concurrent_trials: 1
+environment:
+  extra_docker_compose:
+    - docker/gpu-compose.yaml
+agents:
+  - import_path: penguin_agent:PenguinAgent
+    model_name: penguin-go/deepseek-flash
+    override_timeout_sec: 3600
+    override_setup_timeout_sec: 900
+    kwargs:
+      thinking: max
+      penguin_version: "0.2.20"
+      run_timeout: 60m
+      max_turns: 200
+      time_budget_note: "Your run is stopped after 60m of wall-clock time (or 200 turns); whatever /workspace/train.py holds at that point is graded. Write a working faster version early and refine it."
+datasets:
+  - path: tasks
+    task_names:
+      - autoresearch-infra-fixed-steps

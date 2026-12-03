@@ -1,0 +1,13 @@
+version = "1.0"
+
+[metadata]
+author_name = "Nhckdvrl & karpathy/autoresearch"
+difficulty = "hard"
+category = "ml-training-infrastructure"
+tags = ["autoresearch", "training-infrastructure", "fixed-workload", "gpu", "a100", "torch-compile"]
+
+[agent]
+timeout_sec = 3600.0
+
+[verifier]
+timeout_sec = 2400.0

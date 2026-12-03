@@ -1,0 +1,25 @@
+# Harbor Docker Compose overlay: one dedicated NVIDIA GPU for an autoresearch-infra trial.
+#   default (GPU 0):  harbor run ... --extra-docker-compose docker/gpu-compose.yaml
+#   pin GPU N:        AR_GPU_ID=2 harbor run ... --extra-docker-compose docker/gpu-compose.yaml
+# Requires the NVIDIA Container Toolkit on the host. Run one trial per GPU at a time: step times are only
+# comparable when nothing else uses the GPU (n_concurrent_trials: 1 on a single-GPU machine).
+services:
+  main:
+    shm_size: "16gb"
+    ipc: host
+    environment:
+      - NVIDIA_VISIBLE_DEVICES=${AR_GPU_ID:-0}
+      - NVIDIA_DRIVER_CAPABILITIES=compute,utility
+    devices:
+      - /dev/nvidia${AR_GPU_ID:-0}:/dev/nvidia0
+      - /dev/nvidiactl:/dev/nvidiactl
+      - /dev/nvidia-modeset:/dev/nvidia-modeset
+      - /dev/nvidia-uvm:/dev/nvidia-uvm
+      - /dev/nvidia-uvm-tools:/dev/nvidia-uvm-tools
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              device_ids: ["${AR_GPU_ID:-0}"]
+              capabilities: [gpu]

@@ -1,0 +1,77 @@
+{
+  "schema": 1,
+  "name": "autoresearch-infra-fixed-steps",
+  "version": "0.1.0",
+  "status": "draft",
+
+  "upstream": {
+    "repo": "https://github.com/karpathy/autoresearch",
+    "commit": "228791fb499afffb54b46200aca536f79142f117"
+  },
+  "baseline": {
+    "name": "e96d7be",
+    "patch": "patches/autoresearch-228791f-to-e96d7be.patch",
+    "patch_sha256": "a4abd48951b6ad52f47b89ff05241180a0b501767b0230061b43978b1206b492",
+    "provenance": "https://gist.github.com/Nhckdvrl/18b16626da74de0a8acc01fa753dc3b1 (revision 067c2c5b52845dac490b7e980c6f122f1215a57a)",
+    "frozen_file_sha256": {
+      "prepare.py": "5d083369c28066c2dceb4eabbe71149104043ee89b5618cc005b429c7be6eb64"
+    }
+  },
+  "data": {
+    "repo": "karpathy/climbmix-400b-shuffle",
+    "revision": "915333b4f8b8684f39aeaafea600fea6f43fb703",
+    "train_shards": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+    "val_shard": 6542,
+    "manifest": "manifests/data-sha256.txt",
+    "tokenizer_manifest": "manifests/tokenizer-sha256.txt"
+  },
+
+  "workload": {
+    "updates": 60,
+    "warmup_updates": 20,
+    "timed_window": [21, 60],
+    "total_batch_size": 524288,
+    "seq_len": 2048
+  },
+
+  "pinned_constants": {
+    "DEPTH": 8,
+    "ASPECT_RATIO": 64,
+    "HEAD_DIM": 128,
+    "WINDOW_PATTERN": "SSSL",
+    "TOTAL_BATCH_SIZE": 524288,
+    "EMBEDDING_LR": 0.6,
+    "UNEMBEDDING_LR": 0.004,
+    "MATRIX_LR": 0.04,
+    "SCALAR_LR": 0.5,
+    "WEIGHT_DECAY": 0.2,
+    "ADAM_BETAS": [0.8, 0.95],
+    "WARMUP_RATIO": 0.0,
+    "WARMDOWN_RATIO": 0.5,
+    "FINAL_LR_FRAC": 0.0
+  },
+  "editable": {
+    "files": ["train.py"],
+    "free_constants": ["DEVICE_BATCH_SIZE"]
+  },
+
+  "tolerance": {
+    "loss_window_rel": 0.03,
+    "val_bpb_abs": 0.005,
+    "lr_rel": 1e-6,
+    "noise_margin_rel": 0.009,
+    "calibration": "draft values: loss_window_rel is the InfraRSI/#1551 tolerance; val_bpb_abs is about ten times the largest candidate-vs-baseline difference (0.0008) seen in the 18 paired A100 runs of #1551; noise_margin_rel is twice the sigma_pair (0.45 %) measured there. Re-calibrate with make-reference on the target GPU."
+  },
+
+  "scoring": {
+    "primary": "steady_state",
+    "speedup_cap": 1.5,
+    "repeats": 1,
+    "max_startup_overhead_s": null
+  },
+
+  "timeouts": {
+    "run_s": 1200,
+    "verifier_s": 3600
+  }
+}

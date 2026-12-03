@@ -1,0 +1,6 @@
+---
+val_bpb:          1.644921
+training_seconds: 42.7
+total_seconds:    115.3
+peak_vram_mb:     45012.5
+num_steps:        60

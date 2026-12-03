@@ -1,0 +1,56 @@
+# autoresearch-infra: image for the fixed-step AutoResearch infrastructure benchmark (draft 0.1.0)
+# Build (from the repository root):
+#   docker build -t autoresearch-infra:cuda12.8 -f docker/Dockerfile.autoresearch-infra .
+#
+# Base image: nvidia/cuda:12.8.1-devel-ubuntu22.04, pinned by digest.
+#   - the same family as the KernelBench GPU image (nvidia/cuda:12.4.1-devel-ubuntu22.04);
+#   - 12.8 matches the torch==2.9.1 cu128 wheels pinned by the upstream uv.lock (the wheels carry their own
+#     CUDA runtime libraries; the host driver supplies libcuda through the NVIDIA container runtime);
+#   - -devel keeps nvcc, gcc and the headers: torch.compile (Inductor) needs a C++ compiler and a candidate may
+#     bring its own CUDA or Triton extension.
+# The image holds no data: `ar-prepare-data` downloads and verifies it (the task image does that at build time).
+ARG BASE_IMAGE=nvidia/cuda:12.8.1-devel-ubuntu22.04@sha256:a99a1860ba8e2916e5c3e73b72ec4c4301653a84586e05bfc9a2aa2d58027e97
+FROM ${BASE_IMAGE}
+
+ENV DEBIAN_FRONTEND=noninteractive PYTHONUNBUFFERED=1 \
+    UV_LINK_MODE=copy UV_NO_CACHE=1 UV_PYTHON_INSTALL_DIR=/opt/uv-python UV_PROJECT_ENVIRONMENT=/opt/venv \
+    PATH=/opt/venv/bin:/opt/bin:$PATH
+
+RUN apt-get update -y && apt-get install -y --no-install-recommends \
+      git curl ca-certificates tar xz-utils patch build-essential procps python3 \
+    && rm -rf /var/lib/apt/lists/*
+
+# uv, pinned and checksum verified (the system python3 above only runs the evaluator, which is stdlib-only)
+ARG UV_VERSION=0.13.12
+ARG UV_SHA256=0bc2e0afabc7791518b20545e54bc5dec8c401b4063ce4b5060133a73210f8ee
+RUN mkdir -p /opt/bin \
+ && curl -fsSL -o /tmp/uv.tgz https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz \
+ && echo "${UV_SHA256}  /tmp/uv.tgz" | sha256sum -c - \
+ && tar xzf /tmp/uv.tgz --strip-components=1 -C /opt/bin uv-x86_64-unknown-linux-gnu/uv uv-x86_64-unknown-linux-gnu/uvx \
+ && rm /tmp/uv.tgz
+
+# Upstream at the pinned commit, then the baseline patch (228791f -> e96d7be; it changes train.py and prepare.py).
+# /opt/baseline is the pristine reference the evaluator copies from; /workspace is the candidate's working copy.
+ARG AUTORESEARCH_COMMIT=228791fb499afffb54b46200aca536f79142f117
+ARG BASELINE_PATCH_SHA256=a4abd48951b6ad52f47b89ff05241180a0b501767b0230061b43978b1206b492
+ARG PREPARE_SHA256=5d083369c28066c2dceb4eabbe71149104043ee89b5618cc005b429c7be6eb64
+COPY patches/autoresearch-228791f-to-e96d7be.patch /tmp/baseline.patch
+RUN echo "${BASELINE_PATCH_SHA256}  /tmp/baseline.patch" | sha256sum -c - \
+ && git init -q /tmp/src && cd /tmp/src \
+ && git fetch -q --depth 1 https://github.com/karpathy/autoresearch.git ${AUTORESEARCH_COMMIT} \
+ && git checkout -q FETCH_HEAD && patch -p1 < /tmp/baseline.patch \
+ && echo "${PREPARE_SHA256}  prepare.py" | sha256sum -c - \
+ && mkdir -p /opt/baseline /workspace \
+ && cp train.py prepare.py pyproject.toml uv.lock program.md README.md /opt/baseline/ \
+ && cp train.py prepare.py pyproject.toml uv.lock program.md README.md /workspace/ \
+ && cd / && rm -rf /tmp/src /tmp/baseline.patch
+
+# The exact environment of the upstream uv.lock (torch 2.9.1+cu128, rustbpe 0.1.0, tiktoken 0.12.0, ...)
+RUN cd /opt/baseline && uv sync --frozen
+
+COPY scripts/ar-prepare-data.sh /opt/bin/ar-prepare-data
+COPY manifests/ /opt/ar-eval/manifests/
+COPY tasks/autoresearch-infra-fixed-steps/tests/evaluate.py tasks/autoresearch-infra-fixed-steps/tests/contract.json /opt/ar-eval/
+RUN printf '#!/bin/sh\nexec python3 /opt/ar-eval/evaluate.py --contract /opt/ar-eval/contract.json --dev --no-data-check "$@"\n' > /opt/bin/ar-eval \
+ && chmod +x /opt/bin/ar-prepare-data /opt/bin/ar-eval
+WORKDIR /workspace
