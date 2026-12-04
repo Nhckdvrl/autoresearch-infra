@@ -14,7 +14,7 @@ candidate on the same GPU, checks the training contract and scores the speed-up.
 
 ```
 tasks/<task>/                       the Harbor tasks: instruction.md, task.toml, environment/, tests/
-  tests/contract.json               the contract, tolerances and scoring constants (the only file that differs)
+  tests/contract.json               the contract, tolerances and scoring constants (the other tests/ files are the same in both)
   tests/evaluate.py                 the evaluator (standard library only)
   tests/ar_harness.py, ar_score.py  launcher with the evaluator's own instruments; val_bpb from saved weights
 tasks/*-60/tests/test_evaluate.py   unit tests on real A100 runs (fixtures/)

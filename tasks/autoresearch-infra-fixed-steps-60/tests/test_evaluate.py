@@ -283,6 +283,18 @@ class Static(unittest.TestCase):
                       "import prepare\nprepare.make_dataloader = None", "g = globals()"):
             self.assertIn("no_tampering", names(self.cand(BASE_TRAIN + "\n" + extra + "\n"), ev.FAIL), extra)
 
+    def test_a_broken_environment_stops_after_one_pair_with_static_checks_once(self):
+        for f in ("prepare.py", "pyproject.toml", "uv.lock"):
+            (self.base / f).write_text("")
+        c = copy.deepcopy(CONTRACT)
+        c["scoring"]["repeats"] = 3
+        rec = ev.evaluate(c, self.base, self.base / "train.py", None, self.tmp / "work", shutil.which("false"), 3, True)
+        self.assertFalse(rec["valid"])
+        self.assertEqual(rec["repeats"], 1)
+        self.assertEqual([x["name"] for x in rec["checks"]].count("pinned_constants"), 1)
+        self.assertIn("completes", names(rec["checks"], ev.FAIL))
+        self.assertFalse((self.tmp / "work" / "ref-data").exists())
+
     def test_syntax_error(self):
         self.assertEqual(names(self.cand("def broken(:\n"), ev.FAIL), {"parses"})
 

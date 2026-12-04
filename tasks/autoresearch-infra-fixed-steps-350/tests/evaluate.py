@@ -499,13 +499,16 @@ def evaluate(contract, baseline_dir, candidate_train, workspace, workdir, python
                 break
             disturbed.append({"pair": i, "attempt": attempt, "runs": bad})
         pairs.append({"ref": runs["ref"], "cand": runs["cand"]})
+        if any(runs[w]["exit"] != 0 or (runs[w].get("harness") or {}).get("status") != "completed" for w in runs):
+            break  # a failed run fails the evaluation; more pairs would not change that
     ref_data = cand_data = None
-    if data_check:
+    if data_check and len(pairs) == repeats:
         ref_data = run_training(ref_tree, wd / "ref-data", python, contract, data_probe=True, gpu=gpu)
         cand_data = run_training(cand_tree, wd / "cand-data", python, contract, data_probe=True, gpu=gpu)
     for p in pairs:
-        p["checks"] = static + dynamic_checks(contract, p["ref"], p["cand"], ref_data, cand_data)
+        p["checks"] = dynamic_checks(contract, p["ref"], p["cand"], ref_data, cand_data)
     rec = score(contract, pairs)
+    rec["checks"] = static + rec["checks"]  # the static checks once, not once per pair
     rec["disturbed_attempts"] = disturbed  # pairs rerun because a run was slowed from outside (see is_disturbed)
     return rec
 
