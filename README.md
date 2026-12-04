@@ -128,5 +128,5 @@ saved weights remains. Work moved to other CUDA streams and not joined by the en
 
 ## Licences
 
-`karpathy/autoresearch`: MIT. Data: `karpathy/climbmix-400b-shuffle` (card: `license: mit`, source not stated); the
+This repository's own files: Apache-2.0 (`LICENSE`). `karpathy/autoresearch` and the baseline patch: MIT, as its README states (`LICENSE.upstream`). Data: `karpathy/climbmix-400b-shuffle` (card: `license: mit`, source not stated); the
 original NVIDIA ClimbMix data is CC BY-NC 4.0, so this benchmark is for non-commercial evaluation and redistributes no data.
